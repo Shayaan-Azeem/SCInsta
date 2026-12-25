@@ -6,19 +6,11 @@
 name: Build and Package SCInsta
 
 on:
+    push:
+        branches: ['personal/scinsta-418-2']
+        paths: ['.github/workflows/buildapp.yml']
     workflow_dispatch:
-        inputs:
-            decrypted_instagram_url:
-                description: "The direct URL to the decrypted Instagram IPA"
-                default: ""
-                required: true
-                type: string
-            upload_artifact:
-                description: "Upload Artifact"
-                default: true
-                required: false
-                type: boolean
-  
+
 concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
     cancel-in-progress: true
@@ -35,6 +27,30 @@ jobs:
               with:
                 path: main
                 submodules: recursive
+
+            - name: Check Instagram 418.2.0 before building
+              run: |
+                set -euo pipefail
+                mkdir -p main/packages
+                file=com.burbn.instagram-418.2.0-Decrypted.ipa
+                target=main/packages/com.burbn.instagram.ipa
+                curl --fail --location --proto '=https' --retry 2 --max-time 300 -o "$target" "https://archive.org/download/com.burbn.instagram-418.2.0-Decrypted/$file"
+                shasum -a 256 "$target"
+                python3 - "$target" <<'PY'
+                import pathlib, plistlib, re, sys, zipfile
+                with zipfile.ZipFile(sys.argv[1]) as z:
+                    names = z.namelist()
+                    for name in names:
+                        p = pathlib.PurePosixPath(name)
+                        if p.is_absolute() or '..' in p.parts or re.search('scinsta|flexing|tweakinject|itunesmetadata.plist', name, re.I):
+                            sys.exit('Unexpected input package')
+                    infos = [n for n in names if re.fullmatch(r'Payload/[^/]+\.app/Info\.plist', n)]
+                    if len(infos) != 1 or len(set(names)) != len(names):
+                        sys.exit('Invalid archive layout')
+                    info = plistlib.loads(z.read(infos[0]))
+                    if info.get('CFBundleIdentifier') != 'com.burbn.instagram' or info.get('CFBundleShortVersionString') != '418.2.0':
+                        sys.exit('Unexpected app or version')
+                PY
 
             - name: Install Dependencies
               run: brew install ldid dpkg make
@@ -85,19 +101,6 @@ jobs:
               env:
                 THEOS: ${{ github.workspace }}/theos
 
-            - name: Prepare Instagram IPA
-              run: |
-                cd main
-
-                mkdir -p packages
-                wget "$Instagram_URL" --no-verbose -O packages/com.burbn.instagram.ipa
-
-                ls -la packages
-                
-              env:
-                THEOS: ${{ github.workspace }}/theos
-                Instagram_URL: ${{ inputs.decrypted_instagram_url }}
-
             - name: Get SCInsta Version
               id: scinsta_version
               run: |
@@ -127,25 +130,13 @@ jobs:
                 cd main/packages
                 mv "$(ls -t | head -n1)" "SCInsta_sideloaded_v${SCINSTA_VERSION}.ipa"
 
-            - name: Pass package name to upload action
-              id: package_name
-              run: |
-                echo "package=$(ls -t main/packages |  head -n1)" >> "$GITHUB_OUTPUT"
-
-            - name: Upload Artifact
-              if: ${{ inputs.upload_artifact }}
-              uses: actions/upload-artifact@v4
-              with:
-                name: SCInsta_sideloaded_v${{ steps.scinsta_version.outputs.version }}
-                path: ${{ github.workspace }}/main/packages/${{ steps.package_name.outputs.package }}
-                if-no-files-found: error
-
             - name: Create Release
               uses: softprops/action-gh-release@v2.0.6
               with:
                 name: SCInsta_sideloaded_v${{ steps.scinsta_version.outputs.version }}
                 files: ${{ github.workspace }}/main/packages/SCInsta_sideloaded_v*.ipa
                 draft: true
+                fail_on_unmatched_files: true
 
             - name: Output Release URL
               run: |
